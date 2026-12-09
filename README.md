@@ -1,19 +1,25 @@
+<div align="center">
+
+<img src=".github/assets/zycon.png" width="120" alt="Zycon">
+
 # Zycon SDK
 
-Connect your own systems to a Zycon gateway through its integration API
-(`/api/v1`): live values and history, commands, events, configuration as
-code. Two SDKs, same API, no runtime dependencies:
+**Your systems, connected to your Zycon gateways.**
 
-| folder | for | install |
-|---|---|---|
-| [`python/`](python/) | Python 3.8+: scripts, MES, automation | `pip install 'git+https://github.com/Zycon-io/zycon-sdk.git#subdirectory=python'` |
-| [`javascript/`](javascript/) | Node.js 18+ (`import` and `require`), browsers, Deno, Bun, Node-RED | see its README |
+[![Python](https://img.shields.io/badge/Python-3.8%2B-1a9b72?style=for-the-badge&logo=python&logoColor=white)](python/)
+[![JavaScript](https://img.shields.io/badge/JavaScript-Node%2018%2B-1a9b72?style=for-the-badge&logo=javascript&logoColor=white)](javascript/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-1a9b72?style=for-the-badge)](LICENSE)
 
-## Guides
+</div>
 
-Step by step, one guide per panel area, with Python and JavaScript examples:
-[italiano](docs/it/00-da-dove-cominciare.md) · [English](docs/en/00-getting-started.md).
+<br>
 
-## License
+Read live data, send commands and receive events from your Zycon gateways,
+straight from your MES, ERP, SCADA or web application.
+One SDK for Python and JavaScript, with nothing else to install.
 
-Apache License 2.0: see [`LICENSE`](LICENSE).
+<div align="center">
+
+**[Get started](docs/en/00-getting-started.md)** · **[Inizia ora](docs/it/00-da-dove-cominciare.md)** · [zycon.io](https://zycon.io)
+
+</div>
