@@ -1,0 +1,48 @@
+{
+  "name": "zycon",
+  "version": "0.1.0",
+  "description": "Connect your systems to a Zycon gateway (integration API /api/v1)",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./discover": {
+      "import": {
+        "types": "./dist/esm/discover.d.ts",
+        "default": "./dist/esm/discover.js"
+      },
+      "require": {
+        "types": "./dist/cjs/discover.d.ts",
+        "default": "./dist/cjs/discover.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "node scripts/build.mjs",
+    "test": "npm run build && node scripts/test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}
