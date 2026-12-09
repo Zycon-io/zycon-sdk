@@ -49,6 +49,10 @@ duplicates by `idempotency_key`.
 The signature proves who sent a delivery, not when: keep the keys already
 seen in durable storage, so a delivery replayed later is still a duplicate,
 and receive on `https://` so it cannot be captured on the way.
+The idempotency key header is not covered by the signature: whoever replays
+a captured delivery can change it. Do not rely on it alone — also drop a
+body already seen (same body, same signature) — and refuse an oversized
+body before verifying it.
 
 ```python
 import json

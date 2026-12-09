@@ -5,7 +5,10 @@
  * Webhooks are signed: `X-ZyCon-Signature` is the hex HMAC-SHA256 of the
  * RAW body with the subscription's secret. Verify on the raw bytes BEFORE
  * parsing. Delivery is at-least-once: `X-ZyCon-Idempotency-Key` is the same
- * on every retry of one delivery, so a receiver can drop a duplicate.
+ * on every retry of one delivery, so a receiver can drop a duplicate. That
+ * header is NOT covered by the signature: whoever replays a captured
+ * delivery can change it. Drop duplicates by the body too (same body, same
+ * signature).
  */
 export const SIGNATURE_HEADER = "X-ZyCon-Signature";
 export const IDEMPOTENCY_HEADER = "X-ZyCon-Idempotency-Key";

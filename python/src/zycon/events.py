@@ -7,7 +7,9 @@ Webhooks are signed: `X-ZyCon-Signature` is the hex HMAC-SHA256 of the RAW
 body with the subscription's secret. Verify on the raw bytes BEFORE parsing
 them — re-serialising parsed JSON does not give back the same bytes.
 Delivery is at-least-once: `X-ZyCon-Idempotency-Key` is the same on every
-retry of one delivery, so a receiver can drop a duplicate.
+retry of one delivery, so a receiver can drop a duplicate. That header is
+NOT covered by the signature: whoever replays a captured delivery can change
+it. Drop duplicates by the signature too (same body, same signature).
 """
 import hashlib
 import hmac
@@ -51,9 +53,11 @@ def sign(secret, raw_body):
 def verify_signature(secret, raw_body, signature):
     """True only if `signature` is the gateway's signature of `raw_body`.
     Constant-time comparison; an empty or missing signature is False."""
-    if not signature or not secret:
+    if not signature or not secret or not isinstance(signature, str):
         return False
-    return hmac.compare_digest(sign(secret, raw_body), signature.strip().lower())
+    # as bytes: `compare_digest` refuses a str with non-ASCII characters
+    got = signature.strip().lower().encode("utf-8", "replace")
+    return hmac.compare_digest(sign(secret, raw_body).encode("ascii"), got)
 
 
 def _header(headers, name):
@@ -70,5 +74,8 @@ def parse_webhook(secret, raw_body, headers):
     event record."""
     if not verify_signature(secret, raw_body, _header(headers, SIGNATURE_HEADER)):
         raise InvalidSignature("webhook signature missing or wrong")
-    return Event.from_json(json.loads(raw_body.decode("utf-8")),
-                           idempotency_key=_header(headers, IDEMPOTENCY_HEADER))
+    try:
+        d = json.loads(raw_body.decode("utf-8"))
+        return Event.from_json(d, idempotency_key=_header(headers, IDEMPOTENCY_HEADER))
+    except (TypeError, RecursionError) as e:
+        raise ValueError(f"not an event record ({type(e).__name__})") from None

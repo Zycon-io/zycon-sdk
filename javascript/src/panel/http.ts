@@ -4,10 +4,16 @@
  * bodies and uploads: the answer is decoded JSON of any shape, `null` for
  * an empty one, or the bytes (`raw`, or an answer that is not JSON).
  * Refusals are classified like everywhere else, never returned as data.
+ *
+ * Two size limits: a JSON answer gets the same as every `/api/v1` call, a
+ * download (`raw`, or an answer that is not JSON: CSV, archives) the larger
+ * one. Both are options of `Gateway`.
  */
-import { FetchLike, send } from "../call.js";
-import { InvalidResponse, Unreachable, errorFor } from "../errors.js";
+import type { Target } from "../call.js";
+import { InvalidResponse, errorFor } from "../errors.js";
 import { panelErrorFor } from "../errors_panel.js";
+import { exchange } from "../exchange.js";
+import { printable } from "../sanitize.js";
 import type { CallOptions } from "./call.js";
 
 function queryString(q: CallOptions["query"]): string {
@@ -48,24 +54,25 @@ function json(bytes: Uint8Array): { ok: boolean; value?: any } {
   }
 }
 
-export async function panelRequest(fetchFn: FetchLike, base: string, token: string,
-                                   timeoutMs: number, method: string, path: string,
+/** The size limit for an answer, chosen from its headers. */
+function limitFor(t: Target, raw: boolean | undefined) {
+  return (res: Response) => {
+    const ctype = res.headers.get("Content-Type") ?? "";
+    return !raw && (ctype.includes("json") || !ctype) ? t.maxResponseBytes : t.maxDownloadBytes;
+  };
+}
+
+export async function panelRequest(t: Target, method: string, path: string,
                                    o: CallOptions = {}): Promise<any> {
   const { headers, body } = bodyOf(o);
-  const res = await send(fetchFn, method, base + path + queryString(o.query), {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json, */*", ...headers },
+  const { res, bytes } = await exchange(t.fetchFn, method, t.base + path + queryString(o.query), {
+    headers: { Authorization: `Bearer ${t.token}`, Accept: "application/json, */*", ...headers },
     body, signal: o.signal,
-  }, timeoutMs);
-  let bytes: Uint8Array;
-  try {
-    bytes = new Uint8Array(await res.arrayBuffer());
-  } catch (e) {
-    throw new Unreachable(`${method} ${path}: ${(e as Error)?.message ?? e}`);
-  }
+  }, t.timeoutMs, limitFor(t, o.raw), t.token);
   if (res.status >= 400) {
     const d = json(bytes);
     const obj = d.ok && d.value && typeof d.value === "object" && !Array.isArray(d.value) ? d.value : null;
-    const text = `gateway answered ${res.status}` + (obj?.error ? `: ${obj.error}` : "");
+    const text = `gateway answered ${res.status}` + (obj?.error ? `: ${printable(obj.error)}` : "");
     throw panelErrorFor(res.status, obj, text) ?? errorFor(res.status, obj, res.headers.get("Retry-After"))
       ?? new InvalidResponse(`${method} ${path}: gateway answered ${res.status}`, res.status, obj);
   }

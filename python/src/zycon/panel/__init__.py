@@ -44,7 +44,8 @@ class Panel:
 
     def request(self, method, path, **options):
         g = self._gw
-        return _http.request(g._t, g.url, g._token, g.timeout, method, path, **options)
+        limits = (g.max_response_bytes, g.max_download_bytes)
+        return _http.request(g._t, g.url, g._token, g.timeout, limits, method, path, **options)
 
     def get(self, path, **options):
         return self.request("GET", path, **options)

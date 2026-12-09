@@ -98,6 +98,16 @@ own class because the fix differs:
 | `Conflict` | 409 | already subscribed to that point, or subscription limit reached |
 | `RateLimited` | 429 | slow down; wait `err.retryAfter` seconds |
 
+Limits, so that whoever answers in the gateway's place cannot hold a call
+forever nor fill the memory: `timeoutMs` (default 10 s) is a deadline for
+the whole call, body included (`Unreachable` past it); an answer over
+`maxResponseBytes` (16 MiB; panel downloads `maxDownloadBytes`, 256 MiB)
+and a stream event over `stream({ maxEventBytes })` (1 MiB) are
+`InvalidResponse`. A path parameter `.`, `..` or empty is refused with
+`TypeError`, and so is a key with spaces, line breaks or non-ASCII
+characters (surrounding whitespace is trimmed). The key is kept in a
+private field: `console.log(gw)` and `JSON.stringify(gw)` never show it.
+
 A refused COMMAND is not an error: `action()` returns `ok: false` with the reason.
 
 ## Events
@@ -110,7 +120,10 @@ A refused COMMAND is not an error: `action()` returns `ok: false` with the reaso
   `ev.idempotencyKey` (delivery is at-least-once). The signature proves who
   sent a delivery, not when: keep the keys you have seen in durable storage,
   so a delivery replayed later is still a duplicate, and receive on https://
-  so it cannot be captured in transit — see `examples/webhook_receiver.mjs`.
+  so it cannot be captured in transit. The idempotency key header is not
+  covered by the signature (a replay can change it): drop a body already
+  seen too, and refuse an oversized body before verifying it — see
+  `examples/webhook_receiver.mjs`.
 - **Subscribing from code** (gateway with the `subscribe` capability, events
   channel on): the key manages its own webhooks.
 

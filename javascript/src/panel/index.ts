@@ -12,7 +12,8 @@
  * → 428 ConfirmationRequired). Never with a key, a person does it: keys,
  * passwords, per-user prefs, backup restore, confirming proposals.
  */
-import type { FetchLike } from "../call.js";
+import type { Target } from "../call.js";
+import { segment } from "../sanitize.js";
 import { buildAreas } from "./areas/index.js";
 import type { CallOptions, Id } from "./call.js";
 import { panelRequest } from "./http.js";
@@ -36,12 +37,13 @@ export function routePattern(rule: string): RegExp {
 
 export type Areas = ReturnType<typeof buildAreas>;
 
-export function makePanel(fetchFn: FetchLike, base: string, token: string, timeoutMs: number) {
+export function makePanel(t: Target) {
   const request = (method: string, path: string, opts?: CallOptions) =>
-    panelRequest(fetchFn, base, token, timeoutMs, method, path, opts);
-  const call = (method: string, template: string, params: Record<string, Id>,
-                opts: CallOptions = {}, rawDefault = false) => {
-    const path = template.replace(/\{(\w+)\}/g, (_, k) => encodeURIComponent(String(params[k])));
+    panelRequest(t, method, path, opts);
+  // path parameters encoded, and `.`/`..`/"" refused: they would change the route
+  const call = async (method: string, template: string, params: Record<string, Id>,
+                      opts: CallOptions = {}, rawDefault = false) => {
+    const path = template.replace(/\{(\w+)\}/g, (_, k) => segment(params[k]));
     return request(method, path, { raw: rawDefault, ...opts });
   };
   let cached: PanelRoutes | null = null;

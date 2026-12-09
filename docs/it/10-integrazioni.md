@@ -50,6 +50,10 @@ La firma dice chi ha mandato una consegna, non quando: conserva le chiavi
 già viste in un archivio che sopravvive ai riavvii, così una consegna
 rimandata più tardi resta un doppione, e ricevi in `https://`, così non la
 si cattura per strada.
+L'intestazione con la chiave di idempotenza non è coperta dalla firma: chi
+rimanda una consegna catturata può cambiarla. Non affidarti solo a lei —
+scarta anche un corpo già visto (stesso corpo, stessa firma) — e rifiuta un
+corpo troppo grande prima di verificarlo.
 
 ```python
 import json

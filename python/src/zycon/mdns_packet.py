@@ -3,7 +3,13 @@ build a query, read the answer, additional and authority records.
 
 Names may be compressed (RFC 1035 §4.1.4): a two-byte pointer (top bits
 11) to an earlier offset. A pointer loop or a pointer past the end is a
-malformed packet, never an endless loop.
+malformed packet, never an endless loop. So is a name over 255 bytes
+(RFC 1035 §3.1), which pointers would otherwise let a 9 kB packet expand
+into megabytes, and a label type other than plain or pointer.
+
+Anyone on the network can send these packets: every failure here is
+`MalformedPacket`, never another exception. A label holding a dot cannot be
+written back as a dotted name, so a record with one is skipped.
 """
 import ipaddress
 import struct
@@ -17,25 +23,42 @@ class MalformedPacket(ValueError):
     pass
 
 
+MAX_NAME = 255
+
+
 def encode_name(name):
     out = b""
     for label in name.rstrip(".").split("."):
         raw = label.encode("utf-8")
         if not 0 < len(raw) < 64:
-            raise ValueError(f"bad DNS label in {name!r}")
+            raise ValueError("bad DNS label")
         out += bytes([len(raw)]) + raw
+    if len(out) + 1 > MAX_NAME:
+        raise ValueError("DNS name over 255 bytes")
     return out + b"\x00"
 
 
-def build_query(questions, qid=0):
-    """`questions` is a list of `(name, type)`. Flags 0: a standard query."""
-    body = b"".join(encode_name(n) + struct.pack("!HH", t, CLASS_IN) for n, t in questions)
-    return struct.pack("!HHHHHH", qid, 0, len(questions), 0, 0, 0) + body
+def build_query(questions, qid=0, max_size=1400):
+    """`questions` is a list of `(name, type)`. Flags 0: a standard query.
+    A name that cannot be encoded (it came from the network) is left out,
+    and so is every question past `max_size` bytes: one packet, no IP
+    fragments."""
+    body, count = b"", 0
+    for name, rtype in questions:
+        try:
+            q = encode_name(name) + struct.pack("!HH", rtype, CLASS_IN)
+        except ValueError:
+            continue
+        if 12 + len(body) + len(q) > max_size:
+            break
+        body, count = body + q, count + 1
+    return struct.pack("!HHHHHH", qid, 0, count, 0, 0, 0) + body
 
 
 def read_name(data, off):
-    """`(name, offset after the name in the original position)`."""
-    labels, end, jumps = [], None, 0
+    """`(name, offset after the name in the original position)`; the name
+    is None if a label holds a dot."""
+    labels, end, jumps, size, usable = [], None, 0, 1, True
     while True:
         if off >= len(data):
             raise MalformedPacket("name runs past the end")
@@ -47,9 +70,16 @@ def read_name(data, off):
                 end = off + 2
             off, jumps = ((n & 0x3F) << 8) | data[off + 1], jumps + 1
             continue
+        if n & 0xC0:
+            raise MalformedPacket("unknown label type")
         if n == 0:
-            return ".".join(labels), (end if end is not None else off + 1)
-        labels.append(data[off + 1:off + 1 + n].decode("utf-8", "replace"))
+            return (".".join(labels) if usable else None), (end if end is not None else off + 1)
+        size += 1 + n
+        if size > MAX_NAME or off + 1 + n > len(data):
+            raise MalformedPacket("name over 255 bytes or past the end")
+        label = data[off + 1:off + 1 + n].decode("utf-8", "replace")
+        usable = usable and "." not in label
+        labels.append(label)
         off += 1 + n
 
 
@@ -58,8 +88,11 @@ def _rdata(data, off, rtype, length):
     if rtype == PTR:
         return read_name(data, off)[0]
     if rtype == SRV:
+        if length < 7:                          # priority, weight, port, a name
+            raise MalformedPacket("SRV record too short")
         prio, weight, port = struct.unpack("!HHH", raw[:6])
-        return {"port": port, "target": read_name(data, off + 6)[0]}
+        target = read_name(data, off + 6)[0]
+        return None if target is None else {"port": port, "target": target}
     if rtype == TXT:
         items, i = [], 0
         while i < len(raw):
@@ -91,8 +124,8 @@ def parse(data):
         off += 10
         if off + length > len(data):
             raise MalformedPacket("record data past the end")
-        if rclass & _CLASS_MASK == CLASS_IN:
-            records.append({"name": name.lower(), "type": rtype, "ttl": ttl,
-                            "data": _rdata(data, off, rtype, length)})
+        rdata = _rdata(data, off, rtype, length) if rclass & _CLASS_MASK == CLASS_IN else None
+        if name is not None and rdata is not None:
+            records.append({"name": name.lower(), "type": rtype, "ttl": ttl, "data": rdata})
         off += length
     return records

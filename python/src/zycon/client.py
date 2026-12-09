@@ -11,13 +11,18 @@ the SDK appends the /api/... paths itself. Use https:// and the gateway's
 NAME: its certificate covers `<name>` and `<name>.local`, not an IP
 address, and over http:// the key crosses the network in clear. Names are URL-encoded here —
 real point names contain spaces and «·».
-"""
-from urllib.parse import quote
 
-from ._call import call
+Limits: `timeout` is a deadline for each whole call, body included; an
+answer over `max_response_bytes` (panel downloads: `max_download_bytes`)
+is refused with `InvalidResponse`. Whoever answers in the gateway's place
+cannot hold a call forever nor fill the memory.
+"""
+from ._call import MAX_DOWNLOAD_BYTES, MAX_RESPONSE_BYTES, call, model
+from ._sanitize import check_token, segment as _seg
 from .errors import error_for
 from .info import Catalog, ConfigResult, GatewayInfo, KeyIdentity
 from .models import ActionResult, Reading
+from .sse import MAX_EVENT_BYTES
 from .streaming import open_events
 from . import subscriptions as _subs
 from .transport import UrllibTransport
@@ -35,27 +40,31 @@ P_WHOAMI = "/api/data/integrations/whoami"
 _NO_VALUE = object()
 
 
-def _seg(s):
-    return quote(str(s), safe="")
-
-
 class Gateway:
-    def __init__(self, url, token, *, timeout=10.0, verify=True, transport=None):
-        if not token:
-            raise ValueError("a token is required (mint one on the gateway)")
+    def __init__(self, url, token, *, timeout=10.0, verify=True, transport=None,
+                 max_response_bytes=MAX_RESPONSE_BYTES, max_download_bytes=MAX_DOWNLOAD_BYTES):
         self.url = url.rstrip("/")
-        self._token = token
+        self._token = check_token(token)
         self.timeout = timeout
+        self.max_response_bytes = max_response_bytes
+        self.max_download_bytes = max_download_bytes
         self._t = transport or UrllibTransport(verify=verify)
 
+    def __repr__(self):
+        return f"Gateway({self.url!r})"         # never the key
+
+    def _call(self, method, path, body=None, **kw):
+        return call(self._t, self.url, self._token, self.timeout, method, path, body,
+                    max_bytes=self.max_response_bytes, **kw)
+
     def _get(self, path, **kw):
-        return call(self._t, self.url, self._token, self.timeout, "GET", path, **kw)[1]
+        return self._call("GET", path, **kw)[1]
 
     def _post(self, path, body, **kw):
-        return call(self._t, self.url, self._token, self.timeout, "POST", path, body, **kw)
+        return self._call("POST", path, body, **kw)
 
     def _delete(self, path):
-        return call(self._t, self.url, self._token, self.timeout, "DELETE", path)[1]
+        return self._call("DELETE", path)[1]
 
     @property
     def panel(self):
@@ -69,15 +78,15 @@ class Gateway:
     # -- discovery ---------------------------------------------------------
     def whoami(self):
         """Name and capabilities of THIS key. Needs only a valid key."""
-        return KeyIdentity.from_json(self._get(P_WHOAMI))
+        return model(KeyIdentity.from_json, self._get(P_WHOAMI), P_WHOAMI)
 
     def info(self):
         """Contract version, device name, channels that are ON, and what
         this key can do. Needs `list`."""
-        return GatewayInfo.from_json(self._get(P_ROOT))
+        return model(GatewayInfo.from_json, self._get(P_ROOT), P_ROOT)
 
     def catalog(self):
-        return Catalog.from_json(self._get(P_CATALOG))
+        return model(Catalog.from_json, self._get(P_CATALOG), P_CATALOG)
 
     def points(self):
         return self.catalog().points
@@ -91,7 +100,8 @@ class Gateway:
         """The live value of one exposed point. `kind` is its resource kind
         (`Point.type`): `tag_latest`, `counter`, `history`, ... `history`
         needs the `history` capability, every other kind `live`."""
-        return Reading.from_json(self._get(P_RESOURCE.format(kind=_seg(kind), name=_seg(name))))
+        path = P_RESOURCE.format(kind=_seg(kind), name=_seg(name))
+        return model(Reading.from_json, self._get(path), path)
 
     def read_point(self, point):
         if point.kind != "read":
@@ -106,7 +116,7 @@ class Gateway:
         gateway, never something the caller chooses."""
         body = None if value is _NO_VALUE else {"value": value}
         path = P_ACTION.format(action=_seg(action), name=_seg(name))
-        return ActionResult.from_json(self._post(path, body, allowed=(409,))[1])
+        return model(ActionResult.from_json, self._post(path, body, allowed=(409,))[1], path)
 
     def write_setpoint(self, name, value):
         return self.action("write_setpoint", name, value)
@@ -127,7 +137,7 @@ class Gateway:
         status, d = self._post(P_APPLY, body, allowed=(400,))
         if status == 400 and "ok" not in d:
             raise error_for(400, d)
-        return ConfigResult.from_json(d)
+        return model(ConfigResult.from_json, d, P_APPLY)
 
     # -- webhook subscriptions (events channel, needs `subscribe`) ---------
     def subscriptions(self):
@@ -143,8 +153,11 @@ class Gateway:
         _subs.unsubscribe(self._delete, subscription_id)
 
     # -- live events (events channel, needs `live`) ------------------------
-    def stream(self, *, timeout=60.0):
+    def stream(self, *, timeout=60.0, max_event_bytes=MAX_EVENT_BYTES):
         """Iterate events as they happen. Only events of points this key's
         consumer is subscribed to arrive. The gateway pings every 15 s, so
-        `timeout` (per read) can stay well above that."""
-        return open_events(self._t, self.url + P_STREAM, self._token, timeout)
+        `timeout` (per read) can stay well above that; the call's own
+        `timeout` bounds the wait for the stream to open. An event over
+        `max_event_bytes` ends the stream with `InvalidResponse`."""
+        return open_events(self._t, self.url + P_STREAM, self._token, timeout,
+                           connect_timeout=self.timeout, max_event_bytes=max_event_bytes)

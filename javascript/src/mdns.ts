@@ -2,7 +2,14 @@
  * DNS messages for mDNS (RFC 6762 / RFC 1035), only what discovery needs:
  * build a query, read the answer, authority and additional records.
  * Compressed names (RFC 1035 §4.1.4) are followed; a pointer loop or a
- * pointer past the end is a malformed packet, never an endless loop.
+ * pointer past the end is a malformed packet, never an endless loop. So is
+ * a name over 255 bytes (RFC 1035 §3.1), which pointers would otherwise let
+ * a 9 kB packet expand into megabytes, and a label type other than plain or
+ * pointer.
+ *
+ * Anyone on the network can send these packets: every failure here is
+ * `MalformedPacket`. A label holding a dot cannot be written back as a
+ * dotted name, so a record with one is skipped.
  */
 export const A = 1, PTR = 12, TXT = 16, AAAA = 28, SRV = 33;
 const CLASS_IN = 1, CLASS_MASK = 0x7fff;   // top bit: cache-flush / QU
@@ -12,28 +19,40 @@ export class MalformedPacket extends Error {}
 export interface DnsRecord { name: string; type: number; ttl: number; data: any }
 
 const enc = new TextEncoder(), dec = new TextDecoder();
+const MAX_NAME = 255;
 
-function encodeName(name: string): number[] {
+/** The wire form of `name`, or null if it cannot be one. */
+function encodeName(name: string): number[] | null {
   const out: number[] = [];
   for (const label of name.replace(/\.$/, "").split(".")) {
     const raw = enc.encode(label);
-    if (raw.length === 0 || raw.length > 63) throw new Error(`bad DNS label in ${name}`);
+    if (raw.length === 0 || raw.length > 63) return null;
     out.push(raw.length, ...raw);
   }
-  return [...out, 0];
+  return out.length + 1 > MAX_NAME ? null : [...out, 0];
 }
 
-/** A standard query (flags 0) for `[name, type]` questions. */
-export function buildQuery(questions: [string, number][], id = 0): Uint8Array {
-  const body = questions.flatMap(([n, t]) => [...encodeName(n), t >> 8, t & 255, 0, CLASS_IN]);
-  const q = questions.length;
+/** A standard query (flags 0) for `[name, type]` questions. A name that
+ *  cannot be encoded (it came from the network) is left out, and so is
+ *  every question past `maxSize` bytes: one packet, no IP fragments. */
+export function buildQuery(questions: [string, number][], id = 0, maxSize = 1400): Uint8Array {
+  const body: number[] = [];
+  let q = 0;
+  for (const [n, t] of questions) {
+    const name = encodeName(n);
+    if (name === null) continue;
+    if (12 + body.length + name.length + 4 > maxSize) break;
+    body.push(...name, t >> 8, t & 255, 0, CLASS_IN);
+    q++;
+  }
   return new Uint8Array([id >> 8, id & 255, 0, 0, q >> 8, q & 255, 0, 0, 0, 0, 0, 0, ...body]);
 }
 
-/** `[name, offset after the name where it started]`. */
-export function readName(d: Uint8Array, off: number): [string, number] {
+/** `[name, offset after the name where it started]`; the name is null if
+ *  a label holds a dot. */
+export function readName(d: Uint8Array, off: number): [string | null, number] {
   const labels: string[] = [];
-  let end = -1, jumps = 0;
+  let end = -1, jumps = 0, size = 1, usable = true;
   for (;;) {
     if (off >= d.length) throw new MalformedPacket("name runs past the end");
     const n = d[off];
@@ -44,8 +63,15 @@ export function readName(d: Uint8Array, off: number): [string, number] {
       jumps++;
       continue;
     }
-    if (n === 0) return [labels.join("."), end >= 0 ? end : off + 1];
-    labels.push(dec.decode(d.subarray(off + 1, off + 1 + n)));
+    if (n & 0xc0) throw new MalformedPacket("unknown label type");
+    if (n === 0) return [usable ? labels.join(".") : null, end >= 0 ? end : off + 1];
+    size += 1 + n;
+    if (size > MAX_NAME || off + 1 + n > d.length) {
+      throw new MalformedPacket("name over 255 bytes or past the end");
+    }
+    const label = dec.decode(d.subarray(off + 1, off + 1 + n));
+    usable &&= !label.includes(".");
+    labels.push(label);
     off += 1 + n;
   }
 }
@@ -66,7 +92,11 @@ function ipv6(raw: Uint8Array): string {
 function rdata(d: Uint8Array, off: number, type: number, len: number): any {
   const raw = d.subarray(off, off + len);
   if (type === PTR) return readName(d, off)[0];
-  if (type === SRV) return { port: (raw[4] << 8) | raw[5], target: readName(d, off + 6)[0] };
+  if (type === SRV) {
+    if (len < 7) throw new MalformedPacket("SRV record too short");   // fixed fields + a name
+    const target = readName(d, off + 6)[0];
+    return target === null ? null : { port: (raw[4] << 8) | raw[5], target };
+  }
   if (type === TXT) {
     const items: string[] = [];
     for (let i = 0; i < raw.length; i += 1 + raw[i]) items.push(dec.decode(raw.subarray(i + 1, i + 1 + raw[i])));
@@ -92,7 +122,8 @@ export function parse(d: Uint8Array): DnsRecord[] {
     const ttl = ((d[off + 4] << 24) >>> 0) + ((d[off + 5] << 16) | (d[off + 6] << 8) | d[off + 7]);
     off += 10;
     if (off + len > d.length) throw new MalformedPacket("record data past the end");
-    if ((cls & CLASS_MASK) === CLASS_IN) out.push({ name: name.toLowerCase(), type, ttl, data: rdata(d, off, type, len) });
+    const data = (cls & CLASS_MASK) === CLASS_IN ? rdata(d, off, type, len) : null;
+    if (name !== null && data !== null) out.push({ name: name.toLowerCase(), type, ttl, data });
     off += len;
   }
   return out;

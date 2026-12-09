@@ -20,16 +20,16 @@ class FakeTransport:
             raise AssertionError(f"unexpected {method} {path}")
         return self.routes[(method, path)]
 
-    def request(self, method, url, headers, body, timeout):
+    def request(self, method, url, headers, body, timeout, *, max_bytes=None):
         try:
             decoded = json.loads(body) if body else None
         except (ValueError, UnicodeDecodeError):
             decoded = None
         self.calls.append({"method": method, "url": url, "headers": headers,
-                           "body": decoded, "raw": body})
+                           "body": decoded, "raw": body, "max_bytes": max_bytes})
         return self._lookup(method, url)
 
-    def open_stream(self, method, url, headers, timeout):
+    def open_stream(self, method, url, headers, timeout, *, connect_timeout=None):
         self.calls.append({"method": method, "url": url, "headers": headers, "body": None})
         status, headers, raw = self._lookup(method, url)
         stream = io.BytesIO(raw)

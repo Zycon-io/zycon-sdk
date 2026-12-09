@@ -9,6 +9,8 @@ readable again, so store it where your receiver can read it.
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ._call import model
+
 P_SUBSCRIPTIONS = "/api/v1/subscriptions"
 P_SUBSCRIPTION = "/api/v1/subscriptions/{id}"
 
@@ -40,15 +42,19 @@ class Subscription:
                    raw={k: v for k, v in d.items() if k != "secret"})
 
 
+def _all(d):
+    return [Subscription.from_json(s) for s in d.get("subscriptions") or []]
+
+
 def list_subscriptions(get):
-    return [Subscription.from_json(s) for s in get(P_SUBSCRIPTIONS).get("subscriptions") or []]
+    return model(_all, get(P_SUBSCRIPTIONS), P_SUBSCRIPTIONS)
 
 
 def subscribe(post, point, url, min_interval_s=None):
     body = {"point": point, "url": url}
     if min_interval_s is not None:
         body["min_interval_s"] = min_interval_s
-    return Subscription.from_json(post(P_SUBSCRIPTIONS, body)[1])
+    return model(Subscription.from_json, post(P_SUBSCRIPTIONS, body)[1], P_SUBSCRIPTIONS)
 
 
 def unsubscribe(delete, subscription_id):

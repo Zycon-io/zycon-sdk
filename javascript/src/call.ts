@@ -1,15 +1,28 @@
 /**
  * One authenticated JSON call over `fetch`: status and body read verbatim,
  * every failure classified (see `errors.ts`), never a silent empty result.
+ * The round trip itself, with its deadline and size limit, is
+ * `exchange.ts`.
  *
  * The token travels ONLY in the `Authorization: Bearer` header: the gateway
  * refuses it anywhere else on purpose (a `?token=` ends up in access logs,
  * `Referer` headers and browser history).
  */
-import { InvalidResponse, Unreachable, errorFor } from "./errors.js";
+import { InvalidResponse, errorFor } from "./errors.js";
+import { FetchLike, exchange } from "./exchange.js";
 
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+export type { FetchLike } from "./exchange.js";
 type Json = Record<string, any>;
+
+/** A JSON answer; panel downloads have their own, larger limit. */
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+
+/** Where and how a call goes: one per `Gateway`. */
+export interface Target {
+  fetchFn: FetchLike; base: string; token: string; timeoutMs: number;
+  maxResponseBytes: number; maxDownloadBytes: number;
+}
 
 export function decode(text: string): Json | null {
   try {
@@ -27,38 +40,6 @@ export function headersFor(token: string, jsonBody = false,
   return h;
 }
 
-/** Redirects are never followed: the gateway API never redirects, and a
- *  `fetch` that follows one may carry `Authorization` to another address
- *  (older runtimes, custom fetches). `redirect: "manual"` hands back the 3xx
- *  (an `opaqueredirect` with status 0 in browsers), refused here. */
-export function refuseRedirect(method: string, url: string, res: Response): void {
-  if (res.type !== "opaqueredirect" && (res.status < 300 || res.status >= 400)) return;
-  const where = res.headers.get("Location");
-  throw new InvalidResponse(
-    `${method} ${url}: gateway answered a redirect${where ? ` towards ${where}` : ""}; ` +
-    "not followed, the key is never sent to another address. Give the SDK the final address.",
-    res.status || null);
-}
-
-/** `fetch` with a deadline; a failure with no HTTP answer is `Unreachable`. */
-export async function send(fetchFn: FetchLike, method: string, url: string,
-                           init: RequestInit, timeoutMs: number): Promise<Response> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  const outer = init.signal;
-  if (outer) outer.addEventListener("abort", () => ctl.abort(), { once: true });
-  let res: Response;
-  try {
-    res = await fetchFn(url, { ...init, method, redirect: "manual", signal: ctl.signal });
-  } catch (e) {
-    throw new Unreachable(`${method} ${url}: ${(e as Error)?.message ?? e}`);
-  } finally {
-    clearTimeout(timer);
-  }
-  refuseRedirect(method, url, res);
-  return res;
-}
-
 /** Throw the error for a failing response (body already decoded). */
 export function raiseFor(method: string, path: string, res: Response, d: Json | null): never {
   const err = errorFor(res.status, d, res.headers.get("Retry-After"));
@@ -66,24 +47,27 @@ export function raiseFor(method: string, path: string, res: Response, d: Json | 
                                    res.status, d);
 }
 
+/** `convert(d)`, with an answer whose fields do not have the promised
+ *  shape reported as `InvalidResponse`, not as a bare `TypeError`. */
+export function model<T>(convert: (d: Json) => T, d: Json, what: string): T {
+  try {
+    return convert(d);
+  } catch (e) {
+    throw new InvalidResponse(`${what}: answer without the expected fields (${(e as Error)?.name})`);
+  }
+}
+
 /** `allowed` lists the error statuses that are a normal ANSWER for this
  *  route (409 refused command, 400 config document that failed validation)
  *  and come back as `{status, body}` instead of throwing. */
-export async function call(fetchFn: FetchLike, base: string, token: string, timeoutMs: number,
-                           method: string, path: string, body?: unknown,
+export async function call(t: Target, method: string, path: string, body?: unknown,
                            allowed: number[] = []): Promise<{ status: number; body: Json }> {
   const hasBody = body !== undefined;
-  const res = await send(fetchFn, method, base + path, {
-    headers: headersFor(token, hasBody),
+  const { res, bytes } = await exchange(t.fetchFn, method, t.base + path, {
+    headers: headersFor(t.token, hasBody),
     body: hasBody ? JSON.stringify(body) : undefined,
-  }, timeoutMs);
-  let text: string;
-  try {
-    text = await res.text();
-  } catch (e) {
-    throw new Unreachable(`${method} ${path}: ${(e as Error)?.message ?? e}`);
-  }
-  const d = decode(text);
+  }, t.timeoutMs, t.maxResponseBytes, t.token);
+  const d = decode(new TextDecoder().decode(bytes));
   if (allowed.includes(res.status) && d !== null) return { status: res.status, body: d };
   if (res.status >= 400) raiseFor(method, path, res, d);
   if (d === null) {

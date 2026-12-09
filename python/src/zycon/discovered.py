@@ -48,7 +48,8 @@ def missing(records):
     seen: SRV/TXT of each instance, A/AAAA of each host."""
     by = {(r["name"], r["type"]): r["data"] for r in records}
     asks = []
-    for inst in {r["data"].lower() for r in records if r["type"] == m.PTR and r["name"] == SERVICE}:
+    for inst in sorted({r["data"].lower() for r in records
+                        if r["type"] == m.PTR and r["name"] == SERVICE}):
         if (inst, m.SRV) not in by:
             asks.append((inst, m.SRV))
         if (inst, m.TXT) not in by:

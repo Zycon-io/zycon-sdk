@@ -106,6 +106,15 @@ fix is different:
 | `Conflict` | 409 | already subscribed to that point, or subscription limit reached |
 | `RateLimited` | 429 | calling too fast: wait `retry_after` seconds |
 
+Limits, so that whoever answers in the gateway's place cannot hold a call
+forever nor fill the memory: `timeout` (default 10 s) is a deadline for
+the whole call, body included (`Unreachable` past it); an answer over
+`max_response_bytes` (16 MiB; panel downloads `max_download_bytes`,
+256 MiB) and a stream event over `stream(max_event_bytes=...)` (1 MiB)
+are `InvalidResponse`. A path parameter `.`, `..` or empty is refused
+with `ValueError`, and so is a key with spaces, line breaks or non-ASCII
+characters (surrounding whitespace is trimmed).
+
 ## Events
 
 - **Live stream** (`gw.stream()`): immediate, but nothing is kept while you
@@ -116,6 +125,9 @@ fix is different:
   The signature proves who sent a delivery, not when: keep the keys you
   have seen in durable storage, so a delivery replayed later is still a
   duplicate, and receive on https:// so it cannot be captured in transit.
+  The idempotency key header is not covered by the signature (a replay can
+  change it): drop a body already seen too, and refuse an oversized body
+  before verifying it.
   See `examples/webhook_receiver.py`.
 
   A key with the `subscribe` capability creates its own subscriptions:

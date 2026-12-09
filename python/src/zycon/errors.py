@@ -11,6 +11,7 @@ writes it:
   - `{"error": "unauthorized"}` -> the channel is switched off;
   - `{"error": "forbidden"}`    -> the key lacks the capability.
 """
+from ._sanitize import printable
 
 BODY_CHANNEL_OFF = "unauthorized"
 
@@ -91,7 +92,9 @@ def error_for(status, body, headers=None):
     """The exception for an error status, or None if `status` is not one
     the contract defines as a failure of the call itself."""
     detail = (body or {}).get("error") if isinstance(body, dict) else None
-    text = f"gateway answered {status}" + (f": {detail}" if detail else "")
+    # the gateway's own words, control characters escaped: this message ends
+    # up on terminals and in logs
+    text = f"gateway answered {status}" + (f": {printable(detail)}" if detail else "")
     from .errors_panel import panel_error_for
     panel = panel_error_for(status, body, text)
     if panel is not None:

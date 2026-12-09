@@ -45,7 +45,7 @@ const instancesOf = (recs: DnsRecord[]) =>
 export function missing(recs: DnsRecord[]): [string, number][] {
   const has = (n: string, t: number) => recs.find((r) => r.name === n && r.type === t);
   const asks: [string, number][] = [];
-  for (const inst of instancesOf(recs)) {
+  for (const inst of instancesOf(recs).sort()) {
     const srv = has(inst, SRV);
     if (!srv) asks.push([inst, SRV]);
     if (!has(inst, TXT)) asks.push([inst, TXT]);

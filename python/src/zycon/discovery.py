@@ -13,6 +13,10 @@ Two sockets, because one alone fails on common setups (both measured):
     the gateway's address, not from 224.0.0.251), so it is the fallback.
 Queries are repeated for whatever is still missing (SRV/TXT/A), within
 `timeout`. IPv4 only, on the interface of the multicast route.
+
+Whatever arrives comes from anyone on the network: a packet that cannot be
+read is dropped, whatever the reason, and never ends the discovery; what
+is kept is bounded (`mdns_records.py`).
 """
 import select
 import socket
@@ -21,6 +25,7 @@ import time
 
 from . import mdns_packet as m
 from .discovered import SERVICE, assemble, missing
+from .mdns_records import RecordStore
 
 GROUP, PORT = "224.0.0.251", 5353
 
@@ -49,7 +54,7 @@ def _unicast_socket():
 
 
 def _send(socks, questions):
-    packet = m.build_query(questions)
+    packet = m.build_query(questions)       # leaves out names it cannot encode
     for s in socks:
         try:
             s.sendto(packet, (GROUP, PORT))
@@ -62,7 +67,7 @@ def discover(timeout=3.0):
     `DiscoveredGateway` (one per gateway, sorted). An empty list means
     none answered — not an error."""
     socks = [s for s in (_multicast_socket(), _unicast_socket()) if s is not None]
-    records, deadline = [], time.monotonic() + timeout
+    store, deadline = RecordStore(), time.monotonic() + timeout
     next_ask, asks = 0.0, [(SERVICE, m.PTR)]
     try:
         while True:
@@ -75,11 +80,11 @@ def discover(timeout=3.0):
             ready, _, _ = select.select(socks, [], [], min(0.1, deadline - now))
             for s in ready:
                 try:
-                    records.extend(m.parse(s.recv(9000)))
-                except (OSError, m.MalformedPacket):
+                    store.add(m.parse(s.recv(9000)))
+                except Exception:               # one bad packet, never the end
                     continue
-            asks = [(SERVICE, m.PTR)] + missing(records)
+            asks = [(SERVICE, m.PTR)] + missing(store.records())
     finally:
         for s in socks:
             s.close()
-    return assemble(records)
+    return assemble(store.records())

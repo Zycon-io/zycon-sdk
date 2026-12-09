@@ -4,6 +4,10 @@ Unlike `/api/v1`, panel routes answer lists, CSV, archives and PEM files,
 not only JSON objects, and take raw bodies and uploads too. Errors are
 classified exactly as everywhere else (`errors.error_for`, which knows the
 panel refusals): a refusal is never returned as data.
+
+Two size limits: a JSON answer gets the same as every `/api/v1` call, a
+download (`raw=True`, or an answer that is not JSON: CSV, archives) the
+larger one. Both are options of `Gateway`.
 """
 import json
 from urllib.parse import urlencode
@@ -28,11 +32,19 @@ def _body_of(body, data, content_type, fields, files):
 def _decode(raw):
     try:
         return json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
 
 
-def request(transport, base, token, timeout, method, path, *, body=None, query=None,
+def _limit(raw, json_max, download_max):
+    """The size limit for an answer, chosen from its headers."""
+    def pick(headers):
+        ctype = (headers or {}).get("content-type", "")
+        return json_max if not raw and ("json" in ctype or not ctype) else download_max
+    return pick
+
+
+def request(transport, base, token, timeout, limits, method, path, *, body=None, query=None,
             data=None, content_type=None, fields=None, files=None, raw=False):
     """JSON answer decoded (object, list, number...), `None` for an empty
     one; with `raw=True`, or for an answer that is not JSON, the bytes."""
@@ -40,7 +52,8 @@ def request(transport, base, token, timeout, method, path, *, body=None, query=N
     extra, payload = _body_of(body, data, content_type, fields, files)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, */*",
                "User-Agent": USER_AGENT, **extra}
-    status, resp_headers, content = transport.request(method, url, headers, payload, timeout)
+    status, resp_headers, content = transport.request(method, url, headers, payload, timeout,
+                                                      max_bytes=_limit(raw, *limits))
     if status >= 400:
         decoded = _decode(content)
         err = error_for(status, decoded if isinstance(decoded, dict) else None, resp_headers)

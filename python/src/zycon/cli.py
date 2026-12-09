@@ -17,6 +17,7 @@ import json
 import os
 import sys
 
+from ._sanitize import printable
 from .cli_commands import COMMANDS, add_commands
 from .client import Gateway
 from .discovery import discover
@@ -64,11 +65,17 @@ def main(argv=None):
         print("zycon: set --url/ZYCON_URL and ZYCON_TOKEN_FILE/ZYCON_TOKEN",
               file=sys.stderr)
         return 2
-    gw = Gateway(args.url, token, timeout=args.timeout, verify=_verify(args.verify))
+    try:
+        gw = Gateway(args.url, token, timeout=args.timeout, verify=_verify(args.verify))
+    except ValueError as e:                     # the message never holds the key
+        print(f"zycon: {e}", file=sys.stderr)
+        return 2
     try:
         out, code = COMMANDS[args.command](gw, args)
     except ZyconError as e:
-        print(f"zycon: {type(e).__name__}: {e}", file=sys.stderr)
+        # escaped again here: whatever the message quotes, it never drives
+        # the terminal
+        print(f"zycon: {type(e).__name__}: {printable(e)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 0

@@ -10,9 +10,15 @@
  * ephemeral port for a legacy unicast query (RFC 6762 §6.7), the fallback
  * when 5353 cannot be bound (a stateful host firewall drops its unicast
  * answer). IPv4 only.
+ *
+ * Whatever arrives comes from anyone on the network: a packet that cannot
+ * be read is dropped, whatever the reason, and never ends the discovery
+ * (nor, through an exception in a timer, the whole process); what is kept
+ * is bounded (`records.ts`).
  */
 import { assemble, missing, SERVICE, type DiscoveredGateway } from "./discovered.js";
-import { buildQuery, parse, PTR, type DnsRecord } from "./mdns.js";
+import { buildQuery, parse, PTR } from "./mdns.js";
+import { RecordStore } from "./records.js";
 
 export type { DiscoveredGateway } from "./discovered.js";
 export { assemble, missing, SERVICE } from "./discovered.js";
@@ -40,18 +46,20 @@ export async function discover(opts: { timeout?: number } = {}): Promise<Discove
   const timeout = opts.timeout ?? 3000;
   const mod = "node:dgram";
   const dgram = await import(mod);
-  const recs: DnsRecord[] = [];
-  const onMessage = (m: Uint8Array) => { try { recs.push(...parse(m)); } catch { /* not for us */ } };
+  const store = new RecordStore();
+  const onMessage = (m: Uint8Array) => { try { store.add(parse(m)); } catch { /* not for us */ } };
   const socks = (await Promise.all([open(dgram, PORT, onMessage), open(dgram, 0, onMessage)]))
     .filter((s) => s !== null);
   const ask = () => {
-    const q = buildQuery([[SERVICE, PTR], ...missing(recs)]);
-    for (const s of socks) s.send(q, PORT, GROUP, () => undefined);
+    try {
+      const q = buildQuery([[SERVICE, PTR], ...missing(store.all())]);
+      for (const s of socks) s.send(q, PORT, GROUP, () => undefined);
+    } catch { /* this round is lost, the next one asks again */ }
   };
   ask();
   const timer = setInterval(ask, Math.max(timeout / 4, 200));
   await new Promise((r) => setTimeout(r, timeout));
   clearInterval(timer);
   for (const s of socks) s.close();
-  return assemble(recs);
+  return assemble(store.all());
 }

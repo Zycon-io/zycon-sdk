@@ -7,7 +7,13 @@
  * gateway writes it:
  * `{"error": "unauthorized"}` = channel off, `{"error": "forbidden"}` =
  * capability missing.
+ *
+ * The gateway's own words go into the message with their control
+ * characters escaped (`sanitize.ts`): messages end up on terminals and in
+ * logs. `body` keeps them as they arrived.
  */
+import { printable } from "./sanitize.js";
+
 export const BODY_CHANNEL_OFF = "unauthorized";
 
 export class ZyconError extends Error {
@@ -62,7 +68,7 @@ function retryAfterOf(value: string | null): number | null {
 export function errorFor(status: number, body: Record<string, unknown> | null,
                          retryAfter: string | null = null): ZyconError | null {
   const detail = body && typeof body.error === "string" ? body.error : null;
-  const text = `gateway answered ${status}` + (detail ? `: ${detail}` : "");
+  const text = `gateway answered ${status}` + (detail ? `: ${printable(detail)}` : "");
   switch (status) {
     case 401: return new Unauthorized(text, status, body);
     case 403: return detail === BODY_CHANNEL_OFF
